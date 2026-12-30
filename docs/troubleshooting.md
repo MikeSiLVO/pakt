@@ -142,17 +142,12 @@ devices".
 ### Tray icon doesn't appear (Windows)
 
 **Possible causes:**
-1. Dependencies not installed
-2. Another instance already running
+1. Another instance already running
+2. The tray failed to start
 
 **Solutions:**
 
-Install tray dependencies:
-```bash
-pip install pakt[tray]
-# or
-pip install pystray Pillow
-```
+Check `sync.log` in the config folder for a line saying the tray failed to start.
 
 Check for existing instance:
 - Look in Task Manager for `pythonw.exe` or `python.exe` processes

@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **The tray icon and its menu were blurry on a scaled display**
+- **`pakt serve --tray` on Linux and macOS printed nothing** - It says the tray icon is Windows only and starts without it
+
+### Changed
+- **The tray icon needs no extra packages** - `pip install pakt` is enough; pystray and Pillow can be uninstalled
+
 ## [0.5.3] - 2026-11-21
 
 ### Added

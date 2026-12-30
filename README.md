@@ -15,11 +15,6 @@ Or with pipx (isolated environment):
 pipx install pakt
 ```
 
-With system tray support (Windows):
-```bash
-pip install pakt[tray]
-```
-
 ## Quick Start
 
 ```bash

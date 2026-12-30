@@ -18,8 +18,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-TRAY_MISSING = 'The system tray needs pystray and Pillow: pip install "pakt[tray]"'
-
 
 def _port_in_use(host: str, port: int) -> bool:
     """Whether another process already listens on the address."""
@@ -33,13 +31,9 @@ def _port_in_use(host: str, port: int) -> bool:
 
 
 def _start_tray(web_url: str) -> PaktTray | None:
-    """Start the tray icon for the web UI; None when its packages are missing or it fails."""
+    """Start the tray icon for the web UI, or log why it failed and return None."""
     try:
-        from pakt.tray import TRAY_AVAILABLE, PaktTray
-
-        if not TRAY_AVAILABLE:
-            logger.warning(TRAY_MISSING)
-            return None
+        from pakt.tray import PaktTray
 
         def on_exit():
             """Hard exit from the tray menu; uvicorn is on another thread."""
@@ -63,17 +57,14 @@ def _start_tray(web_url: str) -> PaktTray | None:
             update_getter=lambda: updates.newer_version(state.load_config_cached()),
         )
         tray.start()
-        time.sleep(0.5)
         return tray
-    except ImportError:
-        logger.warning(TRAY_MISSING)
     except Exception as e:
         logger.exception(f"The tray failed to start: {type(e).__name__}: {e}")
     return None
 
 
 def run_web_ui(host: str, port: int, tray: bool) -> None:
-    """Run the web UI until it stops; with the tray it runs silent, as pythonw has no console."""
+    """Run the web UI until it stops, unless its port is taken; with the tray it prints nothing."""
     import asyncio
 
     import uvicorn
@@ -82,6 +73,10 @@ def run_web_ui(host: str, port: int, tray: bool) -> None:
 
     local_url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::', '') else host}:{port}"
     port_in_use = _port_in_use(host, port)
+
+    if tray and sys.platform != "win32":
+        logger.warning("The tray icon is Windows only, starting without it")
+        tray = False
 
     devnull = None
     if tray:
@@ -97,12 +92,10 @@ def run_web_ui(host: str, port: int, tray: bool) -> None:
     # once the tray is up, the conflict can show as a notification
     if port_in_use:
         logger.error(f"Port {port} is already in use; another Pakt instance may be running")
-        if tray_icon and tray_icon._icon:
-            try:
-                tray_icon._icon.notify(f"Port {port} already in use.\nAnother instance may be running.", "Pakt")
-            except Exception as e:
-                logger.warning(f"Tray notification failed: {e}")
-            time.sleep(3)
+        if tray_icon:
+            tray_icon.notify(f"Port {port} already in use.\nAnother instance may be running.")
+            time.sleep(5)
+            tray_icon.stop()
         return
 
     logger.info(f"Web UI starting at {local_url}")
@@ -133,11 +126,8 @@ def run_web_ui(host: str, port: int, tray: bool) -> None:
     try:
         server = PaktServer(uvicorn.Config(create_app(), host=host, port=port,
                                            log_level="critical" if tray else "warning"))
-        if tray_icon and tray_icon._icon:
-            try:
-                tray_icon._icon.notify(f"Running on {local_url}", "Pakt")
-            except Exception as e:
-                logger.warning(f"Tray notification failed: {e}")
+        if tray_icon:
+            tray_icon.notify(f"Running on {local_url}")
         asyncio.run(server.serve())
     except Exception as e:
         logger.exception(f"Web UI failed: {type(e).__name__}: {e}")

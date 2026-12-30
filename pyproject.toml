@@ -39,10 +39,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-tray = [
-    "pystray>=0.19.0",
-    "Pillow>=13.0.0",
-]
+# empty, keeps pip from warning on pakt[tray]
+tray = []
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",

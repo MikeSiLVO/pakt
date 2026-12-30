@@ -2,6 +2,7 @@
   "include": ["src"],
   "typeCheckingMode": "basic",
   "pythonVersion": "3.11",
+  "pythonPlatform": "Windows",
   "venvPath": ".",
   "venv": ".venv",
   "reportMissingImports": "error"
