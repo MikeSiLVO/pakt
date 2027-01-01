@@ -10,6 +10,7 @@ if sys.platform != "win32":
 import ctypes
 import logging
 import threading
+import winreg
 from ctypes import wintypes
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -24,6 +25,7 @@ CLASS_NAME = "PaktTray"
 WM_NULL = 0x0000
 WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010
+WM_MOUSEMOVE = 0x0200
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONUP = 0x0205
 WM_APP = 0x8000
@@ -39,7 +41,6 @@ NIF_TIP = 0x04
 NIF_INFO = 0x10
 
 MF_STRING = 0x0000
-MF_GRAYED = 0x0001
 MF_SEPARATOR = 0x0800
 TPM_RIGHTBUTTON = 0x0002
 TPM_BOTTOMALIGN = 0x0020
@@ -55,6 +56,14 @@ PER_MONITOR_AWARE_V2 = -4
 MSGFLT_ALLOW = 1
 SMTO_ABORTIFHUNG = 0x0002
 STOP_TIMEOUT_MS = 2000
+
+THEME_KEY = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+FIRST_DARK_MENU_BUILD = 18362
+# uxtheme exports these two calls by number only
+SET_PREFERRED_APP_MODE = 135
+FLUSH_MENU_THEMES = 136
+FORCE_DARK = 2
+FORCE_LIGHT = 3
 
 WNDPROC = ctypes.WINFUNCTYPE(
     wintypes.LPARAM, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
@@ -109,6 +118,7 @@ def _raise_on_zero(result: Any, _function: Any, _arguments: Any) -> Any:
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
 _shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_uxtheme = ctypes.WinDLL("uxtheme")
 
 # undeclared, ctypes cuts 64-bit handles to 32 bits
 for _function, _restype, _argtypes in (
@@ -160,13 +170,29 @@ for _function in (_user32.CreateWindowExW, _user32.LoadImageW, _user32.RegisterC
 TASKBAR_CREATED = _user32.RegisterWindowMessageW("TaskbarCreated")
 
 
-class TrayIcon:
-    """Tray icon with a menu built at each opening; a left click runs the menu's first item."""
+def _follow_theme() -> None:
+    """Follow the Windows app theme in menus opened next; light when unset or before 1903."""
+    if sys.getwindowsversion().build < FIRST_DARK_MENU_BUILD:
+        return
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, THEME_KEY) as key:
+            light = winreg.QueryValueEx(key, "AppsUseLightTheme")[0]
+    except OSError:
+        light = True
+    set_app_mode = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_int)((SET_PREFERRED_APP_MODE, _uxtheme))
+    set_app_mode(FORCE_LIGHT if light else FORCE_DARK)
+    ctypes.WINFUNCTYPE(None)((FLUSH_MENU_THEMES, _uxtheme))()
 
-    def __init__(self, icon_path: Path, title: str, menu: Callable[[], list[MenuItem | None]]) -> None:
+
+class TrayIcon:
+    """Tray icon asking for its tooltip at each hover and its menu at each click."""
+
+    def __init__(self, icon_path: Path, tooltip: Callable[[], str],
+                 menu: Callable[[], list[MenuItem | None]]) -> None:
         self._icon_path = icon_path
-        self._title = title
+        self._tooltip = tooltip
         self._menu = menu
+        self._shown_tooltip = ""
         self._hwnd: int | None = None
         self._hicon: int | None = None
         self._ready = threading.Event()
@@ -209,14 +235,14 @@ class TrayIcon:
         _user32.UnregisterClassW(CLASS_NAME, instance)
 
     def _create_window(self, instance: int) -> None:
-        """Create the hidden window that receives the icon's clicks."""
+        """Create the hidden window that receives the icon's hovers and clicks."""
         # Python declares no DPI awareness, and Windows would stretch the icon and menu
         _user32.SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2)
         window_class = WNDCLASSW(lpfnWndProc=self._wndproc, hInstance=instance, lpszClassName=CLASS_NAME)
         _user32.RegisterClassW(ctypes.byref(window_class))
         # a message-only window would miss the TaskbarCreated broadcast
         self._hwnd = _user32.CreateWindowExW(
-            0, CLASS_NAME, self._title, 0, 0, 0, 0, 0, None, None, instance, None)
+            0, CLASS_NAME, CLASS_NAME, 0, 0, 0, 0, 0, None, None, instance, None)
         # Windows keeps the broadcast from an elevated process otherwise
         _user32.ChangeWindowMessageFilterEx(self._hwnd, TASKBAR_CREATED, MSGFLT_ALLOW, None)
 
@@ -235,7 +261,7 @@ class TrayIcon:
         data = self._data(NIF_MESSAGE | NIF_ICON | NIF_TIP)
         data.uCallbackMessage = WM_ICON
         data.hIcon = self._hicon
-        data.szTip = self._title
+        data.szTip = self._shown_tooltip = self._tooltip()
         if not any(_shell32.Shell_NotifyIconW(action, ctypes.byref(data)) for action in (NIM_ADD, NIM_MODIFY)):
             logger.warning("The taskbar did not take the tray icon")
         if previous:
@@ -251,7 +277,7 @@ class TrayIcon:
         """Handle a window message or pass it on to Windows; an error is logged, not raised."""
         try:
             if message == WM_ICON:
-                self._on_click(lparam)
+                self._on_mouse(lparam)
             elif message == TASKBAR_CREATED:
                 self._show()
             elif message == WM_STOP:
@@ -265,24 +291,35 @@ class TrayIcon:
             logger.exception(f"The tray failed: {type(e).__name__}: {e}")
         return 0
 
-    def _on_click(self, button: int) -> None:
-        """Run the first item's action on a left click, or open the menu on a right click."""
-        if button == WM_LBUTTONUP:
+    def _on_mouse(self, event: int) -> None:
+        """Refresh the tooltip on a hover, run the first item on a left click, or open the menu."""
+        if event == WM_MOUSEMOVE:
+            self._refresh_tooltip()
+        elif event == WM_LBUTTONUP:
             first = self._menu()[0]
-            if first and first.action:
+            if first:
                 first.action()
-        elif button == WM_RBUTTONUP:
+        elif event == WM_RBUTTONUP:
             self._open_menu()
 
+    def _refresh_tooltip(self) -> None:
+        """Refresh the tooltip if its text has changed since the taskbar last got it."""
+        tooltip = self._tooltip()
+        if tooltip != self._shown_tooltip:
+            data = self._data(NIF_TIP)
+            data.szTip = self._shown_tooltip = tooltip
+            _shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(data))
+
     def _open_menu(self) -> None:
-        """Open the menu at the pointer and run the item picked; without an action it is gray."""
+        """Open the menu at the pointer, in the Windows app theme, and run the item picked."""
         items = self._menu()
+        _follow_theme()
         menu = _user32.CreatePopupMenu()
         for number, item in enumerate(items, 1):
             if item is None:
                 _user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
             else:
-                _user32.AppendMenuW(menu, MF_STRING if item.action else MF_GRAYED, number, item.text)
+                _user32.AppendMenuW(menu, MF_STRING, number, item.text)
         _user32.SetMenuDefaultItem(menu, 0, True)
         pointer = wintypes.POINT()
         _user32.GetCursorPos(ctypes.byref(pointer))
@@ -295,5 +332,5 @@ class TrayIcon:
         _user32.PostMessageW(self._hwnd, WM_NULL, 0, 0)
         _user32.DestroyMenu(menu)
         item = items[picked - 1] if picked else None
-        if item and item.action:
+        if item:
             item.action()

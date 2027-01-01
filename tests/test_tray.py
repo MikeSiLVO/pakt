@@ -1,48 +1,45 @@
 import logging
 import socket
 import sys
-import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
-from pakt.tray import PaktTray
+from pakt.tray import PaktTray, _time_until
 from pakt.web.server import run_web_ui
 
-NEXT_RUN = datetime(2026, 11, 17, 6, 19, tzinfo=timezone.utc)
+
+@pytest.mark.parametrize("left, shown", [
+    (timedelta(seconds=20), "1m"),
+    (timedelta(minutes=48), "48m"),
+    (timedelta(hours=4), "4h"),
+    (timedelta(hours=4, minutes=48), "4h 48m"),
+    (timedelta(days=2, hours=3, minutes=10), "2d 3h"),
+])
+def test_time_until_shows_the_two_largest_units(left, shown):
+    """Time left reads in days, hours and minutes, skipping the empty ones."""
+    assert _time_until(datetime.now(timezone.utc) + left) == shown
 
 
-@pytest.mark.skipif(not hasattr(time, "tzset"), reason="time zones are switched with tzset")
-def test_next_sync_label_is_in_local_time(monkeypatch):
-    """The scheduler's UTC run time shows in the machine's own time zone."""
-    paktray = PaktTray(scheduler_getter=lambda: SimpleNamespace(is_enabled=True, next_run=NEXT_RUN))
-    monkeypatch.setenv("TZ", "America/New_York")
-    time.tzset()
-    try:
-        assert paktray._next_sync_text() == "Next sync: 01:19"
-    finally:
-        monkeypatch.delenv("TZ")
-        time.tzset()
-
-
-def test_menu_follows_the_scheduler_and_newer_release():
-    """The next sync and update items come and go with what they name; the next sync is gray."""
+def test_tooltip_and_menu_follow_the_scheduler_and_newer_release():
+    """The next sync time and the update item come and go with what they name."""
     scheduler = SimpleNamespace(is_enabled=False, next_run=None)
     newer = []
     paktray = PaktTray(scheduler_getter=lambda: scheduler, update_getter=lambda: newer[0] if newer else None)
 
     def shown():
-        """Each item's label and whether it can be clicked, None for the separator."""
-        return [item and (item.text, item.action is not None) for item in paktray._get_menu()]
+        """Each item's label, None for the separator."""
+        return [item and item.text for item in paktray._get_menu()]
 
-    fixed = [("Open Web UI", True), ("Sync Now", True), None]
-    assert shown() == [*fixed, ("Exit", True)]
+    assert paktray._tooltip() == "Pakt"
+    assert shown() == ["Open Web UI", "Sync Now", None, "Exit"]
 
-    scheduler.is_enabled, scheduler.next_run = True, NEXT_RUN
+    scheduler.is_enabled = True
+    scheduler.next_run = datetime.now(timezone.utc) + timedelta(hours=6)
     newer.append("9.9.9")
-    label = f"Next sync: {NEXT_RUN.astimezone():%H:%M}"
-    assert shown() == [*fixed, (label, False), ("Update available: 9.9.9", True), ("Exit", True)]
+    assert paktray._tooltip() == "Pakt\nNext sync in 6h"
+    assert shown() == ["Open Web UI", "Sync Now", None, "Update available: 9.9.9", "Exit"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows starts the tray")

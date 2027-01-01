@@ -7,6 +7,8 @@
 - **`pakt serve --tray` on Linux and macOS printed nothing** - It says the tray icon is Windows only and starts without it
 
 ### Changed
+- **The tray menu follows the Windows theme**, dark or light
+- **Hovering over the tray icon shows how long until the next sync** - In the menu it was a grayed-out line that was hard to read
 - **The tray icon needs no extra packages** - `pip install pakt` is enough; pystray and Pillow can be uninstalled
 
 ## [0.5.3] - 2026-11-21
